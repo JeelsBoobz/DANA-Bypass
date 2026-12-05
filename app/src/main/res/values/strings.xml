@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">DANA Bypass</string>
+    <string name="app_desc">Bypass root/hook/tamper detection and forced update for DANA.</string>
+</resources>
