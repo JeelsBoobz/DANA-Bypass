@@ -1,4 +1,4 @@
-# DANA Bypass — LSPosed module
+# DANA Risk Bypass — LSPosed module
 
 Bypass deteksi root/hook/tamper dan paksa update untuk DANA.
 
@@ -45,7 +45,9 @@ dipasang saat dex itu dimuat (`InMemoryDexClassLoader`), bukan lewat nama statis
   adb), `Debug.isDebuggerConnected`/`waitingForDebugger`, `Build.TAGS/TYPE`.
 - **Package visibility**: `ApplicationPackageManager.getPackageInfo`,
   `getApplicationInfo`, `getInstalledPackages`, `getInstalledApplications`
-  difilter dengan blocklist risiko.
+  menyembunyikan semua paket non-system. Hanya paket platform dan `id.dana`
+  yang terlihat, jadi root manager/cloner/Xposed/GPS spoofer baru otomatis
+  tersembunyi tanpa daftar manual.
 - **Classloader**: `loadClass` menyembunyikan `de.robv.android.xposed.*`,
   `org.lsposed.*`, `io.github.libxposed.*`, `com.jeelsboobz.danabypass.*`.
 - **DANA telemetry**: verdict `bmhz` dipaksa false, `SecuritySignalsInfo`
@@ -56,12 +58,10 @@ dipasang saat dex itu dimuat (`InMemoryDexClassLoader`), bukan lewat nama statis
   dan sink `RaspUtils` di-no-op; `gwx.e` dinormalisasi agar checker melihat
   environment cocok; `bbcx.$$a` diblokir.
 - **Device utils**: `avzf.isRooted/isEmulator`, `bokx`, flag model `Device`,
-  `AOMPDeviceUtils.isRooted`, Crashlytics `CommonUtils.isRooted`.
+  `AOMPDeviceUtils.isRooted`, Crashlytics `CommonUtils.isRooted`, helper
+  Alipay security SDK, flag root `ARiver` (mini-program/H5).
 - **App update**: `Version.getUpdateOption()` dan model `bojm` dipaksa
   `NO_UPDATES`; `BaseActivity.applyUpdateOption()` diblokir.
-- **Kill guard**: 5 menit setelah hook terpasang (re-arm tiap verdict),
-  `System.exit`, `Runtime.exit/halt`, `Process.killProcess(self)`, dan
-  `Activity.finishAffinity` ditahan.
 
 ## Build
 
@@ -74,19 +74,19 @@ upload APK ke GitHub Release).
 ## Install
 
 ```sh
-su -c 'pm install -r /sdcard/DanaBypass_v1.0.apk'
+su -c 'pm install -r DanaRiskBypass_v1.1.apk'
 ```
 
 Lalu di LSPosed Manager:
 
-1. Aktifkan module **DANA Bypass**.
+1. Aktifkan module **DANA Risk Bypass**.
 2. Scope: centang **DANA** (`id.dana`).
 3. Force stop DANA, buka lagi.
 
 ## Verifikasi
 
 ```sh
-logcat -s LSPosed-Bridge | grep DanaBypass
+logcat -s LSPosed-Bridge | grep DanaRiskBypass
 ```
 
 Harus muncul `hooks installed` plus satu baris per surface yang dinetralkan.
@@ -101,5 +101,5 @@ DANA versi baru.
   native.
 - Risk token Turing tidak dipalsukan (palsu = gagal validasi server).
 - Play Integrity / key attestation tidak disentuh.
-- Nama kelas obfuscated (`bmhz`, `bmvt`, `wsk`, `bokx`, `avzf`, `gwx`, ...)
+- Nama kelas obfuscated (`bmhz`, `bmvt`, `bokx`, `avzf`, `gwx`, ...)
   spesifik versi; setiap update DANA perlu verifikasi ulang.
