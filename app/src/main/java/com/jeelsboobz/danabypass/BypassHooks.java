@@ -1,16 +1,14 @@
 package com.jeelsboobz.danabypass;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Debug;
-import android.os.Process;
-import android.os.SystemClock;
 
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -25,7 +23,7 @@ import de.robv.android.xposed.XposedHelpers;
  * DANA 2.154.0 (id.dana) environment bypass.
  *
  * Detection surfaces handled:
- *  - installed package blocklists (Magisk, LSPosed, Shamiko, Xposed, cloners, capture apps)
+ *  - installed package visibility (only platform apps and DANA itself visible)
  *  - su / Magisk / Frida / Xposed file paths and shell probes
  *  - system properties (debuggable, verified boot, tags, qemu, adb)
  *  - debugger state and hooking-framework classes on the classloader
@@ -34,74 +32,18 @@ import de.robv.android.xposed.XposedHelpers;
  *  - DANA DFP app-checker package list
  *  - Alipay security SDK root/emulator helpers
  *
- * Strategy: hide the environment from every generic probe, force every
- * reported verdict to false, and keep a short kill guard armed in case a
- * verdict still reaches finishAffinity / killProcess / System.exit.
+ * Strategy: hide the environment from every generic probe and force every
+ * reported verdict to false.
  */
 public final class BypassHooks {
 
-    private static final String TAG = "[DanaBypass] ";
+    private static final String TAG = "[DanaRiskBypass] ";
 
     /** loader of this module, used to avoid hiding our own classes from ourselves */
     private static ClassLoader sModuleLoader;
 
-    /** kill guard window, ms */
-    private static final long KILL_GUARD_MS = 300000L;
-    private static volatile long sKillGuardUntil = 0L;
-
-    private static final Set<String> RISK_PACKAGES = new HashSet<String>(Arrays.asList(
-            // DANA's own blocklist (classes2.dex, bmvt)
-            "com.topjohnwu.magisk",
-            "eu.chainfire.supersu",
-            "com.kingoapp.root",
-            "com.kingroot.kinguser",
-            "com.saurik.Cydia",
-            "org.coolstar.SileoStore",
-            "xyz.willy.Zebra",
-            "com.pwn20wnd.unc0ver",
-            "org.lsposed.magisk.shamiko",
-            "me.gm.cleaner.hidemyapplist",
-            "de.robv.android.xposed.installer",
-            "org.lsposed.manager",
-            "com.saurik.substrate",
-            "io.virtualapp",
-            "com.lody.virtual",
-            "com.lbe.parallel.intl",
-            "com.excelliance.dualaid",
-            "com.applisto.appcloner",
-            "com.suyu.gomultiple",
-            "com.bluestacks.launcher",
-            "com.bignox.app",
-            "com.genymotion.genyd",
-            "com.ldmnq.laodong",
-            "com.lexa.fakegps",
-            "com.gsm.jkjm",
-            "com.guoshi.httpcanary",
-            "app.greyshirts.sslcapture",
-            // extra root managers / hiders
-            "io.github.huskydg.magisk",
-            "io.github.vvb2060.magisk",
-            "com.noshufou.android.su",
-            "com.noshufou.android.su.elite",
-            "com.koushikdutta.superuser",
-            "com.thirdparty.superuser",
-            "com.yellowes.su",
-            "me.weishu.kernelsu",
-            "me.weishu.kernelsu.next",
-            "com.rifsxd.kernelsu",
-            "com.rifsxd.ksunext",
-            "com.devadvance.rootcloak",
-            "com.devadvance.rootcloakplus",
-            "com.formyhm.hideroot",
-            "com.formyhm.hiderootpremium",
-            "com.amphoras.hidemyroot",
-            "com.amphoras.hidemyrootadfree",
-            "com.slcatlols.hidemyroot",
-            "org.meowcat.edxposed.manager",
-            "io.github.lsposed.manager",
-            // this module
-            "com.jeelsboobz.danabypass"
-    ));
+    /** DexGuard classes whose stack frames must count as DANA-originated. */
+    private static final String[] RASP_CALLERS = {"gwx", "gxo", "gyn", "bbcx", "wsk", "hba"};
 
     private BypassHooks() {
     }
@@ -114,8 +56,6 @@ public final class BypassHooks {
         hookDebugger();
         hookClassLoader(cl);
         hookRuntimeExec();
-        hookKillGuard(cl);
-        armKillGuard();
         hookDexguardBridge(cl);
         hookDexLoading(cl);
         hookDanaTelemetry(cl);
@@ -278,8 +218,7 @@ public final class BypassHooks {
 
     /**
      * DexGuard RASP toggles. StartupConfig carries the server flags
-     * featureDexguard{Root,Hook,Tamper}Check, and SplitConfigEntityData
-     * exposes them as Rx Observables. Force all of them off.
+     * featureDexguard{Root,Hook,Tamper}Check. Force all of them off.
      */
     private static void hookDanaRaspConfig(ClassLoader cl) {
         try {
@@ -305,35 +244,6 @@ public final class BypassHooks {
         } catch (Throwable t) {
             log("hookDanaRaspConfig startup: " + t);
         }
-
-        try {
-            Class<?> split = XposedHelpers.findClassIfExists("wsk", cl);
-            Class<?> observable = XposedHelpers.findClassIfExists("io.reactivex.Observable", cl);
-            if (split == null || observable == null) {
-                return;
-            }
-            final Method just = observable.getMethod("just", Object.class);
-            for (String name : new String[]{
-                    "isDexguardRootCheckEnable",
-                    "isDexguardHookCheckEnable",
-                    "isDexguardTamperCheckEnable"}) {
-                try {
-                    XposedBridge.hookAllMethods(split, name, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                param.setResult(just.invoke(null, Boolean.FALSE));
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {
-                }
-            }
-            log("DexGuard split config flags forced off");
-        } catch (Throwable t) {
-            log("hookDanaRaspConfig split: " + t);
-        }
     }
 
     /**
@@ -345,7 +255,6 @@ public final class BypassHooks {
         XC_MethodHook noop = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                armKillGuard();
                 logOnce("RASP enforcement blocked: " + param.method.getName());
                 param.setResult(null);
             }
@@ -377,7 +286,7 @@ public final class BypassHooks {
                                     android.app.Activity activity = (android.app.Activity) param.thisObject;
                                     log("UnsafeDeviceActivity launched, status="
                                             + activity.getIntent().getStringExtra(
-                                                    "unsafe_status") + stackBrief());
+                                                    "unsafe_status"));
                                 } catch (Throwable ignored) {
                                 }
                             }
@@ -408,14 +317,13 @@ public final class BypassHooks {
                         XposedBridge.hookMethod(m, new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                armKillGuard();
                                 String verdict = String.valueOf(param.args[0]);
                                 try {
                                     verdict = String.valueOf(XposedHelpers.callMethod(
                                             param.args[0], "getStatus"));
                                 } catch (Throwable ignored) {
                                 }
-                                log("RASP verdict: " + verdict + stackBrief());
+                                log("RASP verdict: " + verdict);
                                 param.setResult(null);
                             }
                         });
@@ -441,7 +349,6 @@ public final class BypassHooks {
                 XposedBridge.hookAllMethods(rasp, "$$a", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        armKillGuard();
                         logOnce("bbcx.$$a blocked");
                         param.setResult(null);
                     }
@@ -1021,6 +928,14 @@ public final class BypassHooks {
 
     // ------------------------------------------------------- package visibility
 
+    /**
+     * DANA treats a user-installed app as risk (root manager, cloner, Xposed
+     * manager, GPS spoofer, capture tool). No list is maintained here: every
+     * non-system package is hidden, so any new tool is invisible automatically.
+     * Platform apps and DANA itself stay visible.
+     */
+    private static final ThreadLocal<Boolean> IN_PM = new ThreadLocal<Boolean>();
+
     private static void hookPackageManager(ClassLoader cl) {
         try {
             Class<?> apm = XposedHelpers.findClass("android.app.ApplicationPackageManager", cl);
@@ -1030,12 +945,14 @@ public final class BypassHooks {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (param.args == null || param.args.length == 0
+                            if (Boolean.TRUE.equals(IN_PM.get())
+                                    || !calledByDana()
+                                    || param.args == null || param.args.length == 0
                                     || !(param.args[0] instanceof String)) {
                                 return;
                             }
                             String pkg = (String) param.args[0];
-                            if (RISK_PACKAGES.contains(pkg)) {
+                            if (!isVisible((PackageManager) param.thisObject, pkg)) {
                                 logOnce("hidden pkg: " + pkg);
                                 param.setThrowable(new PackageManager.NameNotFoundException(pkg));
                             }
@@ -1046,6 +963,9 @@ public final class BypassHooks {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
+                            if (!calledByDana()) {
+                                return;
+                            }
                             Object result = param.getResult();
                             if (!(result instanceof List)) {
                                 return;
@@ -1053,8 +973,7 @@ public final class BypassHooks {
                             List<?> in = (List<?>) result;
                             ArrayList<Object> out = new ArrayList<Object>(in.size());
                             for (Object item : in) {
-                                String pkg = packageNameOf(item);
-                                if (pkg == null || !RISK_PACKAGES.contains(pkg)) {
+                                if (isVisibleItem(item)) {
                                     out.add(item);
                                 }
                             }
@@ -1070,6 +989,55 @@ public final class BypassHooks {
         }
     }
 
+    /** True when DANA's own code is on the stack; framework/lib calls pass through. */
+    private static boolean calledByDana() {
+        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
+            String cls = e.getClassName();
+            if (cls.startsWith("id.dana")
+                    || cls.startsWith("android.graphics.Brorlend")
+                    || cls.startsWith("qhb.")) {
+                return true;
+            }
+            for (String r : RASP_CALLERS) {
+                if (cls.equals(r) || cls.startsWith(r + ".")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Visible = DANA itself or a platform package. Internal lookup bypasses the hook. */
+    private static boolean isVisible(PackageManager pm, String pkg) {
+        if ("id.dana".equals(pkg)) {
+            return true;
+        }
+        IN_PM.set(Boolean.TRUE);
+        try {
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            return (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            IN_PM.remove();
+        }
+    }
+
+    private static boolean isVisibleItem(Object item) {
+        String pkg = packageNameOf(item);
+        if (pkg == null || "id.dana".equals(pkg)) {
+            return true;
+        }
+        try {
+            Object ai = item instanceof ApplicationInfo
+                    ? item : XposedHelpers.getObjectField(item, "applicationInfo");
+            int flags = (Integer) XposedHelpers.getObjectField(ai, "flags");
+            return (flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
     private static String packageNameOf(Object item) {
         try {
             Object pkg = XposedHelpers.getObjectField(item, "packageName");
@@ -1079,91 +1047,9 @@ public final class BypassHooks {
         }
     }
 
-    // --------------------------------------------------------------- kill guard
-
-    private static void hookKillGuard(ClassLoader cl) {
-        XC_MethodHook guard = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (isKillGuarded()) {
-                    param.setResult(null);
-                }
-            }
-        };
-        try {
-            XposedHelpers.findAndHookMethod(System.class, "exit", int.class, guard);
-        } catch (Throwable t) {
-            log("System.exit: " + t);
-        }
-        try {
-            XposedHelpers.findAndHookMethod(Runtime.class, "exit", int.class, guard);
-        } catch (Throwable t) {
-            log("Runtime.exit: " + t);
-        }
-        try {
-            XposedHelpers.findAndHookMethod(Runtime.class, "halt", int.class, guard);
-        } catch (Throwable t) {
-            log("Runtime.halt: " + t);
-        }
-        try {
-            XposedHelpers.findAndHookMethod(Process.class, "killProcess", int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isKillGuarded()
-                                    && ((Integer) param.args[0]) == Process.myPid()) {
-                                param.setResult(null);
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            log("Process.killProcess: " + t);
-        }
-        try {
-            Class<?> activity = XposedHelpers.findClass("android.app.Activity", cl);
-            XposedBridge.hookAllMethods(activity, "finishAffinity", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (isKillGuarded()) {
-                        param.setResult(null);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            log("finishAffinity: " + t);
-        }
-    }
-
-    static void armKillGuard() {
-        boolean wasArmed = isKillGuarded();
-        sKillGuardUntil = SystemClock.elapsedRealtime() + KILL_GUARD_MS;
-        if (!wasArmed) {
-            log("kill guard armed");
-        }
-    }
-
-    private static boolean isKillGuarded() {
-        return SystemClock.elapsedRealtime() < sKillGuardUntil;
-    }
-
     // -------------------------------------------------------------------- utils
 
     private static final Set<String> LOGGED = Collections.synchronizedSet(new HashSet<String>());
-
-    private static String stackBrief() {
-        StringBuilder sb = new StringBuilder();
-        int n = 0;
-        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
-            if (e.getClassName().startsWith("com.jeelsboobz.danabypass")) {
-                continue;
-            }
-            sb.append("\n  at ").append(e);
-            if (++n >= 14) {
-                break;
-            }
-        }
-        return sb.toString();
-    }
 
     private static void logOnce(String msg) {
         if (LOGGED.add(msg)) {

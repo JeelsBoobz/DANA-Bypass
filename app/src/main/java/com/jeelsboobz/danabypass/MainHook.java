@@ -18,9 +18,9 @@ public class MainHook implements IXposedHookLoadPackage {
         }
         try {
             BypassHooks.install(lpparam.classLoader);
-            XposedBridge.log("[DanaBypass] hooks installed");
+            XposedBridge.log("[DanaRiskBypass] hooks installed");
         } catch (Throwable t) {
-            XposedBridge.log("[DanaBypass] install failed: " + t);
+            XposedBridge.log("[DanaRiskBypass] install failed: " + t);
             XposedBridge.log(t);
         }
     }

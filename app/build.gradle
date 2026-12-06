@@ -16,7 +16,7 @@ android {
         variant.resValue "string", "app_version", variant.versionName
         variant.outputs.all { output ->
             if (variant.buildType.name == 'release') {
-                outputFileName = "DanaBypass_${defaultConfig.versionName}.apk"
+                outputFileName = "DanaRiskBypass_${defaultConfig.versionName}.apk"
             }
         }
     }
