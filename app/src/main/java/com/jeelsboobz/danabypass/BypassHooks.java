@@ -11,6 +11,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -20,7 +21,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * DANA 2.154.0 (id.dana) environment bypass.
+ * DANA 2.155.0 (id.dana) environment bypass.
  *
  * Detection surfaces handled:
  *  - installed package visibility (only platform apps and DANA itself visible)
@@ -43,7 +44,8 @@ public final class BypassHooks {
     private static ClassLoader sModuleLoader;
 
     /** DexGuard classes whose stack frames must count as DANA-originated. */
-    private static final String[] RASP_CALLERS = {"gwx", "gxo", "gyn", "bbcx", "wsk", "hba"};
+    private static final String[] RASP_CALLERS = {"aufj", "yth", "aakn", "bpqx", "bfsr",
+            "bnga", "gv", "gw", "gx", "gy", "gz"};
 
     private BypassHooks() {
     }
@@ -56,12 +58,12 @@ public final class BypassHooks {
         hookDebugger();
         hookClassLoader(cl);
         hookRuntimeExec();
-        hookDexguardBridge(cl);
-        hookDexLoading(cl);
+        hookDexguardRuntime(cl);
         hookDanaTelemetry(cl);
         hookDanaInstalledApps(cl);
         hookDanaRaspConfig(cl);
         hookDanaRaspEnforcement(cl);
+        hookUnsafeActivityLaunch(cl);
         hookDanaUpdate(cl);
         hookDeviceUtils(cl);
         hookAlipaySecurity(cl);
@@ -71,45 +73,36 @@ public final class BypassHooks {
     // ------------------------------------------------------- DANA verdicts
 
     /**
-     * bmhz holds the root/hook/emulator/tamper verdict flags that feed
-     * SecuritySignalsInfo and the DFP telemetry payload. Force everything false
-     * and swallow the CSV setter used by the native bridge.
+     * bnga (2.155; civic/root-hook/tamper/emulator AtomicBoolean holder) feeds
+     * SecuritySignalsInfo and the DFP telemetry payload. Force every getter
+     * false and swallow the no-arg setters used by the native bridge.
      */
     private static void hookDanaTelemetry(ClassLoader cl) {
         try {
-            Class<?> verdicts = XposedHelpers.findClassIfExists("bmhz", cl);
+            Class<?> verdicts = XposedHelpers.findClassIfExists("bnga", cl);
             if (verdicts != null) {
-                XC_MethodHook swallow = new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        param.setResult(null);
-                    }
-                };
-                for (String setter : new String[]{"g", "i", "n", "j", "f"}) {
-                    XposedBridge.hookAllMethods(verdicts, setter, swallow);
-                }
-                XC_MethodHook forceFalse = new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (Boolean.class.equals(((Method) param.method).getReturnType())
-                                || Boolean.TYPE.equals(((Method) param.method).getReturnType())) {
-                            param.setResult(Boolean.FALSE);
-                        }
-                    }
-                };
-                for (String getter : new String[]{"a", "b", "c", "d", "e"}) {
-                    XposedBridge.hookAllMethods(verdicts, getter, forceFalse);
-                }
-                for (Method m : verdicts.getDeclaredMethods()) {
-                    if ("d".equals(m.getName()) && m.getParameterTypes().length == 1
-                            && m.getParameterTypes()[0] == String.class) {
-                        XposedBridge.hookMethod(m, swallow);
+                for (final Method m : verdicts.getDeclaredMethods()) {
+                    Class<?>[] params = m.getParameterTypes();
+                    if (params.length == 0 && m.getReturnType() == Boolean.class) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                param.setResult(Boolean.FALSE);
+                            }
+                        });
+                    } else if (params.length == 0 && m.getReturnType() == Void.TYPE) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                param.setResult(null);
+                            }
+                        });
                     }
                 }
-                log("bmhz verdicts neutralized");
+                log("bnga verdict flags neutralized");
             }
         } catch (Throwable t) {
-            log("hookDanaTelemetry bmhz: " + t);
+            log("hookDanaTelemetry bnga: " + t);
         }
 
         try {
@@ -134,35 +127,6 @@ public final class BypassHooks {
         } catch (Throwable t) {
             log("hookDanaTelemetry signals: " + t);
         }
-
-        try {
-            Class<?> telemetry = XposedHelpers.findClassIfExists("bmhn", cl);
-            if (telemetry != null) {
-                for (Method m : telemetry.getDeclaredMethods()) {
-                    if (countBooleanParams(m) >= 5) {
-                        XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                param.setResult(null);
-                            }
-                        });
-                        log("TelemetrySDK verdict bridge blocked: " + m.getName());
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            log("hookDanaTelemetry report: " + t);
-        }
-    }
-
-    private static int countBooleanParams(Method m) {
-        int n = 0;
-        for (Class<?> c : m.getParameterTypes()) {
-            if (c == Boolean.class || c == Boolean.TYPE) {
-                n++;
-            }
-        }
-        return n;
     }
 
     /**
@@ -249,7 +213,9 @@ public final class BypassHooks {
     /**
      * DexGuard RASP enforcement sink: UnsafeDeviceActivity.show(Application,
      * UnsafeStatus) and its Companion both launch the block screen, while
-     * RaspUtils.d(UnsafeStatus) records the verdict. Neutralize all three.
+     * RaspUtils(<UnsafeStatus>) records the verdict. Neutralize all of them.
+     * 2.155 also starts the activity directly from the native verdict
+     * callbacks; hookUnsafeActivityLaunch covers that path.
      */
     private static void hookDanaRaspEnforcement(ClassLoader cl) {
         XC_MethodHook noop = new XC_MethodHook() {
@@ -313,7 +279,7 @@ public final class BypassHooks {
             if (status != null && rasp != null) {
                 for (Method m : rasp.getDeclaredMethods()) {
                     Class<?>[] params = m.getParameterTypes();
-                    if ("d".equals(m.getName()) && params.length == 1 && params[0] == status) {
+                    if (params.length == 1 && params[0] == status) {
                         XposedBridge.hookMethod(m, new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
@@ -323,7 +289,7 @@ public final class BypassHooks {
                                             param.args[0], "getStatus"));
                                 } catch (Throwable ignored) {
                                 }
-                                log("RASP verdict: " + verdict);
+                                log("RASP verdict blocked: " + verdict);
                                 param.setResult(null);
                             }
                         });
@@ -337,67 +303,278 @@ public final class BypassHooks {
     }
 
     /**
-     * bbcx.$$a is DANA's real RASP reporter: it logs the verdict to
-     * Crashlytics, launches UnsafeDeviceActivity, feeds the telemetry SDK and
-     * calls the status sink. Block it as a second line of defense behind the
-     * gwx normalization.
+     * Version-independent enforcement choke point: DANA's DexGuard handlers
+     * (aufj/yth/aakn/bpqx on 2.155) build an explicit Intent for
+     * UnsafeDeviceActivity and start it through reflection, bypassing
+     * UnsafeDeviceActivity.show(). Drop that Intent before the framework
+     * launches the block screen, whatever the obfuscated caller is named.
      */
-    private static void hookDexguardBridge(ClassLoader cl) {
-        try {
-            Class<?> rasp = XposedHelpers.findClassIfExists("bbcx", cl);
-            if (rasp != null) {
-                XposedBridge.hookAllMethods(rasp, "$$a", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        logOnce("bbcx.$$a blocked");
+    private static void hookUnsafeActivityLaunch(ClassLoader cl) {
+        XC_MethodHook drop = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args == null) {
+                    return;
+                }
+                for (Object arg : param.args) {
+                    if (isUnsafeIntent(arg)) {
+                        logOnce("UnsafeDeviceActivity start dropped: "
+                                + param.method.getName());
                         param.setResult(null);
+                        return;
                     }
-                });
-                log("bbcx RASP reporter blocked");
+                }
             }
-        } catch (Throwable t) {
-            log("hookDexguardBridge bbcx: " + t);
+        };
+        int hooked = 0;
+        for (String className : new String[]{
+                "android.content.ContextWrapper",
+                "android.app.Activity",
+                "android.app.ContextImpl",
+                "android.app.Instrumentation"}) {
+            Class<?> target = XposedHelpers.findClassIfExists(className, cl);
+            if (target == null) {
+                continue;
+            }
+            for (Method m : target.getDeclaredMethods()) {
+                if (!m.getName().startsWith("startActivity")
+                        && !"execStartActivity".equals(m.getName())) {
+                    continue;
+                }
+                boolean hasIntent = false;
+                for (Class<?> p : m.getParameterTypes()) {
+                    if (p == android.content.Intent.class) {
+                        hasIntent = true;
+                        break;
+                    }
+                }
+                if (!hasIntent) {
+                    continue;
+                }
+                try {
+                    XposedBridge.hookMethod(m, drop);
+                    hooked++;
+                } catch (Throwable ignored) {
+                }
+            }
         }
+        log("UnsafeDeviceActivity launch guard installed on " + hooked + " methods");
     }
 
     /**
-     * DexGuard decrypts its runtime classes from an in-memory dex. Hook
-     * gwx as soon as the dex is loaded so its tamper callback can be
-     * normalized before any check runs.
+     * DexGuard runtime integrity callbacks. 2.155 decrypts a dex at startup and
+     * loads it through InMemoryDexClassLoader. Classes there implement a
+     * one-method interface that receives an Object[] payload carrying message
+     * strings and several int tokens. Each callback compares one token pair;
+     * on mismatch it reports the tamper and either crashes the process (a
+     * null-context Toast divide) or opens the unsafe-device screen. Hook every
+     * such callback as its dex is constructed and collapse the int tokens to a
+     * single value, so every pair compares equal. Names are per-build
+     * obfuscated, so match by shape and enumerate the dex class table instead
+     * of hardcoding names.
      */
-    private static void hookDexLoading(ClassLoader cl) {
+    private static void hookDexguardRuntime(ClassLoader cl) {
         try {
             Class<?> imdcl = XposedHelpers.findClassIfExists(
                     "dalvik.system.InMemoryDexClassLoader", cl);
-            if (imdcl != null) {
-                XposedBridge.hookAllConstructors(imdcl, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!(param.thisObject instanceof ClassLoader)) {
-                            return;
-                        }
-                        ClassLoader loader = (ClassLoader) param.thisObject;
-                        for (String name : new String[]{"gwx"}) {
-                            try {
-                                inspectDecryptedClass(loader.loadClass(name));
-                            } catch (ClassNotFoundException ignored) {
-                            } catch (Throwable t) {
-                                log("decrypted load " + name + ": " + t);
-                            }
+            if (imdcl == null) {
+                log("DexGuard runtime: InMemoryDexClassLoader missing");
+                return;
+            }
+            XposedBridge.hookAllConstructors(imdcl, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!(param.thisObject instanceof ClassLoader)
+                            || param.args == null || param.args.length == 0) {
+                        return;
+                    }
+                    ClassLoader loader = (ClassLoader) param.thisObject;
+                    Object arg = param.args[0];
+                    if (arg instanceof java.nio.ByteBuffer) {
+                        scanDex(loader, (java.nio.ByteBuffer) arg);
+                    } else if (arg instanceof java.nio.ByteBuffer[]) {
+                        for (java.nio.ByteBuffer b : (java.nio.ByteBuffer[]) arg) {
+                            scanDex(loader, b);
                         }
                     }
-                });
-                log("InMemoryDexClassLoader hook installed");
-            }
+                }
+            });
+            log("DexGuard runtime loader hook installed");
         } catch (Throwable t) {
-            log("hookDexLoading: " + t);
+            log("hookDexguardRuntime: " + t);
         }
     }
 
+    /** Enumerate class_defs of one in-memory dex and hook guard callbacks. */
+    private static void scanDex(ClassLoader loader, java.nio.ByteBuffer src) {
+        byte[] dex;
+        try {
+            java.nio.ByteBuffer dup = src.duplicate();
+            dex = new byte[dup.remaining()];
+            dup.get(dex);
+        } catch (Throwable t) {
+            return;
+        }
+        if (dex.length < 0x70 || dex[0] != 'd' || dex[1] != 'e'
+                || dex[2] != 'x' || dex[3] != '\n') {
+            return;
+        }
+        int stringIdsSize = le32(dex, 0x38);
+        int stringIdsOff = le32(dex, 0x3C);
+        int typeIdsSize = le32(dex, 0x40);
+        int typeIdsOff = le32(dex, 0x44);
+        int classDefsSize = le32(dex, 0x60);
+        int classDefsOff = le32(dex, 0x64);
+        if (stringIdsSize <= 0 || typeIdsSize <= 0 || classDefsSize <= 0
+                || classDefsSize > 20000) {
+            return;
+        }
+        for (int i = 0; i < classDefsSize; i++) {
+            int cd = classDefsOff + i * 32;
+            if (cd < 0 || cd + 32 > dex.length) {
+                return;
+            }
+            int classIdx = le32(dex, cd);
+            if (classIdx < 0 || classIdx >= typeIdsSize) {
+                continue;
+            }
+            int descIdx = le32(dex, typeIdsOff + classIdx * 4);
+            if (descIdx < 0 || descIdx >= stringIdsSize) {
+                continue;
+            }
+            String desc = dexString(dex, le32(dex, stringIdsOff + descIdx * 4));
+            if (desc == null || desc.length() < 3
+                    || desc.charAt(0) != 'L'
+                    || desc.charAt(desc.length() - 1) != ';') {
+                continue;
+            }
+            String name = desc.substring(1, desc.length() - 1).replace('/', '.');
+            try {
+                hookGuardCallback(loader.loadClass(name));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static int le32(byte[] b, int off) {
+        if (off < 0 || off + 4 > b.length) {
+            return -1;
+        }
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8)
+                | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+    }
+
+    private static String dexString(byte[] b, int off) {
+        if (off <= 0 || off >= b.length) {
+            return null;
+        }
+        int p = off;
+        while (p < b.length && (b[p] & 0x80) != 0) {
+            p++;
+        }
+        p++;
+        StringBuilder sb = new StringBuilder();
+        while (p < b.length) {
+            int c = b[p++] & 0xFF;
+            if (c == 0) {
+                break;
+            }
+            sb.append((char) c);
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    /** Hook the single Object[] entry point of a decrypted guard-callback class. */
+    private static void hookGuardCallback(final Class<?> cls) {
+        if (!HOOKED_GUARD.add(cls)) {
+            return;
+        }
+        boolean callback = false;
+        try {
+            for (Class<?> iface : cls.getInterfaces()) {
+                Method[] ms = iface.getDeclaredMethods();
+                if (ms.length == 1) {
+                    Class<?>[] ps = ms[0].getParameterTypes();
+                    if (ps.length == 1 && ps[0] == Object[].class
+                            && ms[0].getReturnType() == Void.TYPE) {
+                        callback = true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!callback) {
+            return;
+        }
+        for (final Method m : cls.getDeclaredMethods()) {
+            Class<?>[] ps = m.getParameterTypes();
+            if (ps.length != 1 || ps[0] != Object[].class) {
+                continue;
+            }
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object[] outer = param.args != null
+                                && param.args[0] instanceof Object[]
+                                ? (Object[]) param.args[0] : null;
+                        if (outer == null) {
+                            return;
+                        }
+                        java.util.List<int[]> found = new java.util.ArrayList<int[]>();
+                        java.util.List<Integer> at = new java.util.ArrayList<Integer>();
+                        for (int i = 0; i < outer.length; i++) {
+                            if (outer[i] instanceof int[]
+                                    && ((int[]) outer[i]).length > 0) {
+                                found.add((int[]) outer[i]);
+                                at.add(i);
+                            }
+                        }
+                        if (found.size() < 2) {
+                            return;
+                        }
+                        boolean same = true;
+                        int ref = found.get(0)[0];
+                        for (int i = 1; i < found.size(); i++) {
+                            if (found.get(i)[0] != ref) {
+                                same = false;
+                            }
+                        }
+                        if (same) {
+                            return;
+                        }
+                        StringBuilder shape = new StringBuilder();
+                        for (int i = 0; i < found.size(); i++) {
+                            shape.append(at.get(i)).append('=')
+                                    .append(found.get(i)[0]).append(' ');
+                        }
+                        logOnce("DexGuard payload " + cls.getSimpleName()
+                                + ": " + shape);
+                        for (int i = 1; i < found.size(); i++) {
+                            found.get(i)[0] = ref;
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                log("guard callback hook " + cls.getName() + ": " + t);
+            }
+        }
+        log("DexGuard callback guarded: " + cls.getName());
+    }
+
+    /** True when an Intent targets DANA's unsafe-device block screen. */
+    private static boolean isUnsafeIntent(Object arg) {
+        if (!(arg instanceof android.content.Intent)) {
+            return false;
+        }
+        android.content.ComponentName cn = ((android.content.Intent) arg).getComponent();
+        return cn != null && "id.dana.onboarding.unsafe.UnsafeDeviceActivity"
+                .equals(cn.getClassName());
+    }
 
     /**
      * Forced-update flow: the server config yields valid/latest versions,
-     * Version.getUpdateOption() returns FORCE/OPTIONAL/NO_UPDATES, bojs maps it
+     * Version.getUpdateOption() returns FORCE/OPTIONAL/NO_UPDATES, bpig maps it
      * to AppUpdateOption and BaseActivity.applyUpdateOption() shows the
      * (non-cancelable) update dialog. Force NO_UPDATES at every layer.
      */
@@ -423,22 +600,21 @@ public final class BypassHooks {
         }
 
         try {
-            Class<?> model = XposedHelpers.findClassIfExists("bojm", cl);
+            Class<?> model = XposedHelpers.findClassIfExists("bpig", cl);
             Class<?> appOption = XposedHelpers.findClassIfExists(
                     "id.dana.utils.appupdate.AppUpdateOption", cl);
             if (model != null && appOption != null) {
-                final Object noUpdates = XposedHelpers.getStaticObjectField(appOption, "NO_UPDATES");
-                for (final Method m : model.getDeclaredMethods()) {
-                    if (m.getParameterTypes().length == 0 && m.getReturnType() == appOption) {
-                        XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                param.setResult(noUpdates);
-                            }
-                        });
+                final Object noUpdates = XposedHelpers.getStaticObjectField(
+                        appOption, "NO_UPDATES");
+                XposedBridge.hookAllMethods(model, "a", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.getResult() != null) {
+                            param.setResult(noUpdates);
+                        }
                     }
-                }
-                log("AppUpdateOption model forced NO_UPDATES");
+                });
+                log("bpig update model forced NO_UPDATES");
             }
         } catch (Throwable t) {
             log("hookDanaUpdate model: " + t);
@@ -807,51 +983,6 @@ public final class BypassHooks {
         }
     }
 
-    private static void inspectDecryptedClass(Class<?> loaded) {
-        if ("gwx".equals(loaded.getName())) {
-            hookDecryptedClass(loaded);
-        }
-    }
-
-    private static final Set<String> HOOKED_DECRYPTED = Collections.synchronizedSet(new HashSet<String>());
-
-    /**
-     * gwx.e is DexGuard's tamper callback: it compares two values and, on a
-     * mismatch, runs its self-destruct (huge int[] allocation, index -1,
-     * verdict reporting, UnsafeDeviceActivity). Normalize the comparison so
-     * the checker sees a matching environment.
-     */
-    private static void hookDecryptedClass(final Class<?> cls) {
-        if (!HOOKED_DECRYPTED.add(cls.getName())) {
-            return;
-        }
-        log("decrypted class loaded: " + cls.getName());
-        for (final Method m : cls.getDeclaredMethods()) {
-            if (!"e".equals(m.getName())) {
-                continue;
-            }
-            try {
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        Object[] arr = param.args != null && param.args.length > 0
-                                && param.args[0] instanceof Object[]
-                                ? (Object[]) param.args[0] : null;
-                        if (arr != null && arr.length > 3
-                                && arr[1] instanceof int[] && arr[3] instanceof int[]) {
-                            ((int[]) arr[3])[0] = ((int[]) arr[1])[0];
-                            logOnce("gwx#e verdict normalized");
-                            return;
-                        }
-                        logOnce("gwx#e blocked (unexpected args)");
-                        param.setResult(null);
-                    }
-                });
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
     // -------------------------------------------------------- shell probing
 
     private static void hookRuntimeExec() {
@@ -1050,6 +1181,14 @@ public final class BypassHooks {
     // -------------------------------------------------------------------- utils
 
     private static final Set<String> LOGGED = Collections.synchronizedSet(new HashSet<String>());
+    /**
+     * Guard classes already hooked, keyed by class identity. The same dex
+     * buffer reaches the InMemoryDexClassLoader constructor several times,
+     * and the same class name can be defined by more than one loader, so a
+     * name-based set would both re-hook and miss copies.
+     */
+    private static final Set<Class<?>> HOOKED_GUARD = Collections.synchronizedSet(
+            Collections.newSetFromMap(new IdentityHashMap<Class<?>, Boolean>()));
 
     private static void logOnce(String msg) {
         if (LOGGED.add(msg)) {
